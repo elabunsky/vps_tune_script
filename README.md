@@ -1,5 +1,30 @@
 # vps_tune_script
 
+## Стартовый установщик
+
+Для первого запуска на Debian/Ubuntu:
+
+```bash
+git clone https://github.com/elabunsky/vps_tune_script.git
+cd vps_tune_script
+sudo ./install.sh
+```
+
+Установщик задаёт четыре вопроса; пустой ответ означает «нет». Сначала он собирает выбор и, если нужен SNI, проверяет домен **до установки компонентов**: DNS A/AAAA должен указывать напрямую на публичный IP этого VPS. Если DNS не совпадает или использует CDN-проксирование, установщик остановится.
+
+1. **3x-ui** — запускает официальный интерактивный установщик [MHSanaei/3x-ui](https://github.com/MHSanaei/3x-ui/wiki/Installation). SNI показывается для последующей настройки REALITY в панели.
+2. **Nginx и локальный HTTPS-сайт** — ставит Nginx, stream-модуль и Certbot, запрашивает необязательный email для уведомлений, получает сертификат Let's Encrypt и настраивает маршрутизацию публичного `:443`: указанный SNI → Xray на `127.0.0.1:1448`, остальные TLS-запросы → локальный HTTPS-сайт на `127.0.0.1:8443`. Порты TCP 80 и 443 должны быть доступны извне; firewall установщик не меняет. После установки вручную создайте в 3x-ui REALITY inbound с адресом `127.0.0.1`, портом `1448`, `serverNames` с проверенным доменом и `target` `127.0.0.1:8443`. Установщик не создаёт inbound или клиентов в панели.
+3. **Dynamic 3x-ui / Xray threat blocklist** — устанавливает отдельный модуль. Если для включения RoutingService потребуется перезапуск 3x-ui, скрипт модуля предупредит об этом и выполнит его один раз.
+4. **Настройки `tune.sh`** — запускает полный `tune.sh` последним шагом после остальных выбранных установок. Это обычный режим без `--restart-xray`; если изменится sniffing, скрипт покажет команду для перезапуска Xray.
+
+Установщик работает от root и требует systemd, Python 3 и доступ в интернет. Для автоматической схемы Nginx порты 80/443 должны быть свободны для указанных служб. Существующие файлы конфигурации установщик не перезаписывает.
+
+## Interactive first-run installer
+
+On a Debian or Ubuntu VPS, run `sudo ./install.sh` from the project checkout. It asks whether to install 3x-ui, configure Nginx with a local HTTPS site, install the dynamic threat blocklist, and apply the full `tune.sh` settings. Blank answers mean no. All choices are collected before installation.
+
+When 3x-ui or the Nginx scheme is selected, the installer asks for an SNI domain and checks that every DNS A/AAAA address matches this VPS's public IP before installing components. The Nginx option installs Certbot, asks for an optional notification email, and routes public TCP `:443` traffic for that SNI to Xray at `127.0.0.1:1448`; other TLS traffic goes to the local HTTPS site at `127.0.0.1:8443`. TCP ports 80 and 443 must be reachable from outside. Create the matching REALITY inbound in 3x-ui manually; the installer does not create panel inbounds or clients. The `tune.sh` option runs its normal full mode without restarting Xray; it prints a restart command if the sniffing config changes.
+
 ## Dynamic 3x-ui / Xray threat blocklist
 
 Отдельный модуль проекта для 3x-ui/Xray: находит панель, конфигурацию и базу 3x-ui, сам включает RoutingService, загружает Spamhaus DROP и Feodo Tracker и применяет IP/CIDR-правило через Xray API. Если локальный API/RoutingService ещё не активен, установка настроит его и один раз перезапустит 3x-ui; клиенты кратковременно переподключатся. Дальнейшие обновления работают без перезапусков. Feodo обновляется каждые 15 минут, Spamhaus — раз в сутки.
@@ -342,6 +367,7 @@ python3 -m unittest discover -s tests -v           # tests without root or servi
 ```
 vps_tune_script/
 ├── tune.sh    # main tuning script (run as root)
+├── install.sh # interactive first-run installer
 ├── stat.sh    # health report (read-only; sudo for complete /proc data)
 ├── tests/     # nginx parsing, idempotence and rollback tests
 └── README.md  # this documentation
@@ -352,7 +378,7 @@ vps_tune_script/
 - `website/` — сохранённые страницы и настройки Nginx.
 - `website/cdnsync-moscow/` — актуальные страницы Happ/Incy и генератор одного Moscow-профиля.
 - `backup-tools/` — создание и восстановление копий серверов через SSH.
-- `archives/web_archive-2026-11-03/` — зашифрованная копия серверов, разбитая на 35 частей по 64 МиБ. Для распаковки нужны все части и пароль, переданный отдельно.
+- Ветка [`arch`](https://github.com/elabunsky/vps_tune_script/tree/arch/archives/web_archive-2026-11-03) — зашифрованная копия серверов, разбитая на 35 частей по 64 МиБ. Для распаковки нужны все части и пароль, переданный отдельно.
 
 ## Optional integration test / Интеграционный тест
 
