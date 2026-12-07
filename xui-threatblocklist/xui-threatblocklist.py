@@ -14,6 +14,7 @@ import os
 import pathlib
 import re
 import shutil
+import socket
 import sqlite3
 import subprocess
 import sys
@@ -188,12 +189,36 @@ def local_endpoint(host: str, port: int) -> str:
     return f"{host_part}:{port}"
 
 
+def split_endpoint(endpoint: str) -> tuple[str, int]:
+    match = re.fullmatch(r"(.+):([0-9]{1,5})", endpoint.strip())
+    if not match:
+        raise SetupError(f"не удалось разобрать адрес Xray API: {endpoint}")
+    return match.group(1).strip("[]"), int(match.group(2))
+
+
+def choose_local_port() -> int:
+    for candidate in (62789, 10085, 10086):
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
+            try:
+                listener.bind(("127.0.0.1", candidate))
+                return candidate
+            except OSError:
+                continue
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
+        listener.bind(("127.0.0.1", 0))
+        return int(listener.getsockname()[1])
+
+
 def detect_api(config: dict) -> str:
     api = config.get("api") or {}
     api_tag = api.get("tag") or "api"
     services = api.get("services", [])
     if "RoutingService" not in services:
-        raise SetupError("в конфигурации Xray не включён RoutingService; live-обновление невозможно")
+        raise SetupError("в конфигурации Xray не включён RoutingService")
+    endpoint = api.get("listen")
+    if endpoint:
+        host, port = split_endpoint(endpoint)
+        return local_endpoint(host, port)
     inbound = next(
         (item for item in config.get("inbounds", []) if item.get("tag") == api_tag),
         None,
@@ -207,16 +232,100 @@ def detect_api(config: dict) -> str:
     )
     if not routes_api:
         raise SetupError(f"не найден маршрут API inbound {api_tag} в outbound {api_tag}")
-    endpoint = api.get("listen")
-    if endpoint:
-        match = re.fullmatch(r"(.+):([0-9]{1,5})", endpoint.strip())
-        if not match:
-            raise SetupError(f"не удалось разобрать api.listen: {endpoint}")
-        return local_endpoint(match.group(1).strip("[]"), int(match.group(2)))
     return local_endpoint(inbound.get("listen", "127.0.0.1"), int(inbound["port"]))
 
 
-def detect() -> dict:
+def ensure_api_config(
+    config: dict,
+    forced_server: str | None = None,
+    direct_mode: bool | None = None,
+) -> tuple[str, bool]:
+    api = config.setdefault("api", {})
+    api_tag = api.get("tag") or "api"
+    api["tag"] = api_tag
+    services = list(api.get("services") or [])
+    if not services:
+        services = ["HandlerService", "LoggerService", "StatsService"]
+    if "RoutingService" not in services:
+        services.append("RoutingService")
+    api["services"] = list(dict.fromkeys(services))
+
+    if direct_mode is None:
+        direct_mode = bool(api.get("listen"))
+    if direct_mode:
+        if forced_server:
+            host, port = split_endpoint(forced_server)
+        elif api.get("listen"):
+            try:
+                host, port = split_endpoint(api["listen"])
+                if not 1 <= port <= 65535:
+                    raise SetupError(f"неверный порт Xray API: {port}")
+            except SetupError:
+                host, port = "127.0.0.1", choose_local_port()
+        else:
+            host, port = "127.0.0.1", choose_local_port()
+        try:
+            server = local_endpoint(host, port)
+        except SetupError:
+            server = local_endpoint("127.0.0.1", port)
+        api["listen"] = server
+        return server, True
+
+    api.pop("listen", None)
+    inbounds = config.setdefault("inbounds", [])
+    inbound = next(
+        (item for item in inbounds if item.get("tag") == api_tag),
+        None,
+    )
+    if forced_server:
+        _, port = split_endpoint(forced_server)
+    elif inbound and inbound.get("port"):
+        try:
+            port = int(inbound["port"])
+            if not 1 <= port <= 65535:
+                port = choose_local_port()
+        except (TypeError, ValueError):
+            port = choose_local_port()
+    else:
+        port = choose_local_port()
+    if inbound is None:
+        inbound = {
+            "listen": "127.0.0.1",
+            "port": port,
+            "protocol": "dokodemo-door",
+            "settings": {"address": "127.0.0.1"},
+            "tag": api_tag,
+        }
+        inbounds.insert(0, inbound)
+    else:
+        inbound["listen"] = "127.0.0.1"
+        inbound["port"] = port
+    server = local_endpoint("127.0.0.1", port)
+
+    routing = config.setdefault("routing", {})
+    rules = routing.setdefault("rules", [])
+    api_rules = []
+    other_rules = []
+    for rule in rules:
+        tags = rule.get("inboundTag", [])
+        if isinstance(tags, str):
+            tags = [tags]
+        if api_tag in tags and rule.get("outboundTag") == api_tag:
+            api_rules.append(rule)
+        else:
+            other_rules.append(rule)
+    rules[:] = [
+        api_rules[0] if api_rules else {
+            "type": "field",
+            "inboundTag": [api_tag],
+            "outboundTag": api_tag,
+        },
+        *other_rules,
+    ]
+    return server, False
+
+
+def discover() -> dict:
     service = xui_service()
     xray, runtime_config = running_xray()
     database = find_database()
@@ -224,22 +333,115 @@ def detect() -> dict:
         config = json.loads(runtime_config.read_text(encoding="utf-8"))
     except Exception as exc:
         raise SetupError(f"не удалось прочитать конфигурацию Xray {runtime_config}: {exc}") from exc
-    api_server = detect_api(config)
-    result = command(
-        [str(xray), "api", "lsrules", f"--server={api_server}"],
-        timeout=20,
-    )
-    try:
-        json.loads(result.stdout)
-    except json.JSONDecodeError as exc:
-        raise SetupError("Xray API не вернул список routing-правил") from exc
     return {
         "xui_service": service,
         "xray": str(xray),
         "runtime_config": str(runtime_config),
         "database": str(database),
-        "api_server": api_server,
     }
+
+
+def api_ready(xray: pathlib.Path, api_server: str) -> bool:
+    result = command(
+        [str(xray), "api", "lsrules", f"--server={api_server}"],
+        timeout=15,
+        check=False,
+    )
+    if result.returncode:
+        return False
+    try:
+        data = json.loads(result.stdout)
+        return isinstance(data.get("rules"), list)
+    except Exception:
+        return False
+
+
+def ensure_routing_service(settings: dict) -> tuple[str, bool]:
+    config_path = pathlib.Path(settings["runtime_config"])
+    database_path = pathlib.Path(settings["database"])
+    original_config_bytes = config_path.read_bytes()
+    config = json.loads(original_config_bytes)
+    original_config = json.loads(original_config_bytes)
+    connection = sqlite3.connect(str(database_path), timeout=30)
+    try:
+        row = connection.execute(
+            "SELECT value FROM settings WHERE key='xrayTemplateConfig'"
+        ).fetchone()
+        if not row:
+            raise SetupError("в базе 3x-ui нет настройки xrayTemplateConfig")
+        original_template_value = row[0]
+        template = json.loads(original_template_value)
+        original_template = json.loads(original_template_value)
+    finally:
+        connection.close()
+
+    api_server, direct_mode = ensure_api_config(config)
+    ensure_api_config(template, forced_server=api_server, direct_mode=direct_mode)
+    config_bytes = (json.dumps(config, ensure_ascii=False, indent=2) + "\n").encode()
+    template_value = json.dumps(template, ensure_ascii=False, indent=2)
+    config_changed = config_path.read_bytes() != config_bytes
+    template_changed = original_template_value != template_value
+    if config_changed or template_changed:
+        backup_files(config_path, database_path)
+        connection = sqlite3.connect(str(database_path), timeout=30)
+        try:
+            connection.execute("BEGIN IMMEDIATE")
+            connection.execute(
+                "UPDATE settings SET value=? WHERE key='xrayTemplateConfig'",
+                (template_value,),
+            )
+            if connection.total_changes == 0:
+                raise SetupError("не удалось сохранить xrayTemplateConfig")
+            connection.commit()
+        except Exception:
+            connection.rollback()
+            raise
+        finally:
+            connection.close()
+        if config_changed:
+            atomic_write(config_path, config_bytes)
+
+    ready = api_ready(pathlib.Path(settings["xray"]), api_server)
+    restarted = False
+    activation_changed = original_config != config or original_template != template
+    if activation_changed or not ready:
+        try:
+            command(["systemctl", "restart", settings["xui_service"]], timeout=180)
+            restarted = True
+            deadline = time.monotonic() + 90
+            while time.monotonic() < deadline:
+                if api_ready(pathlib.Path(settings["xray"]), api_server):
+                    return api_server, restarted
+                time.sleep(2)
+            raise SetupError(f"Xray API {api_server} не поднялся после перезапуска")
+        except Exception as exc:
+            if activation_changed:
+                rollback_errors = []
+                try:
+                    atomic_write(config_path, original_config_bytes)
+                    connection = sqlite3.connect(str(database_path), timeout=30)
+                    try:
+                        connection.execute("BEGIN IMMEDIATE")
+                        connection.execute(
+                            "UPDATE settings SET value=? WHERE key='xrayTemplateConfig'",
+                            (original_template_value,),
+                        )
+                        connection.commit()
+                    finally:
+                        connection.close()
+                    command(["systemctl", "restart", settings["xui_service"]], timeout=180)
+                except Exception as rollback_exc:
+                    rollback_errors.append(str(rollback_exc))
+                suffix = (
+                    "; откат конфигурации тоже не прошёл: " + "; ".join(rollback_errors)
+                    if rollback_errors
+                    else "; исходная конфигурация восстановлена"
+                )
+                raise SetupError(
+                    f"не удалось активировать RoutingService: {exc}{suffix}"
+                ) from exc
+            raise SetupError(f"не удалось проверить RoutingService: {exc}") from exc
+    return api_server, restarted
 
 
 def parse_spamhaus(body: bytes, label: str, version: int) -> set[ipaddress._BaseNetwork]:
@@ -624,7 +826,9 @@ def backup_install_files() -> None:
 def install(excluded_args: list[str]) -> None:
     if os.geteuid() != 0:
         raise SetupError("запустите установщик от root: sudo ./xui-threatblocklist.py install")
-    settings = detect()
+    settings = discover()
+    api_server, api_restarted = ensure_routing_service(settings)
+    settings["api_server"] = api_server
     excluded = set()
     if CONFIG_PATH.exists():
         try:
@@ -677,6 +881,10 @@ WantedBy=timers.target
     print(f"3x-ui service: {settings['xui_service']}")
     print(f"Xray config: {settings['runtime_config']}")
     print(f"Xray API: {settings['api_server']}")
+    print(
+        "RoutingService: enabled"
+        + ("; 3x-ui restarted once to activate it" if api_restarted else "; already active")
+    )
     print(f"Excluded IPs: {', '.join(settings['excluded_ips']) or 'none'}")
     print(f"Timer enabled: {TIMER_PATH.name}; next runs every 15 minutes")
 
@@ -696,13 +904,24 @@ def status(config_path: pathlib.Path) -> None:
 
 
 def show_detection() -> None:
-    settings = detect()
+    settings = discover()
     print(f"3x-ui service: {settings['xui_service']}")
     print(f"Xray binary: {settings['xray']}")
     print(f"Xray config: {settings['runtime_config']}")
     print(f"3x-ui database: {settings['database']}")
-    print(f"Local Xray API: {settings['api_server']}")
-    print("RoutingService: available")
+    config = json.loads(pathlib.Path(settings["runtime_config"]).read_text(encoding="utf-8"))
+    try:
+        api_server = detect_api(config)
+        active = api_ready(pathlib.Path(settings["xray"]), api_server)
+    except SetupError:
+        api_server = None
+        active = False
+    print(f"Local Xray API: {api_server or 'will be configured by install'}")
+    print(
+        "RoutingService: already active"
+        if active
+        else "RoutingService: install will configure it and restart 3x-ui once if needed"
+    )
 
 
 def main() -> None:
@@ -711,7 +930,10 @@ def main() -> None:
     )
     subparsers = parser.add_subparsers(dest="action", required=True)
     subparsers.add_parser("detect", help="find 3x-ui, Xray config, database, and local API")
-    install_parser = subparsers.add_parser("install", help="find 3x-ui and install systemd timer")
+    install_parser = subparsers.add_parser(
+        "install",
+        help="find 3x-ui, enable RoutingService, and install the systemd timer",
+    )
     install_parser.add_argument(
         "--exclude-ip",
         action="append",
