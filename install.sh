@@ -128,6 +128,13 @@ check_nginx_ports() {
     [[ -z "$other80" ]] || die "порт 80 занят не Nginx; освободите его перед выпуском сертификата:\n$other80"
 }
 
+check_tcp_port_unused() {
+    local port="$1" listeners
+    command -v ss >/dev/null 2>&1 || die "для проверки портов нужен ss из пакета iproute2"
+    listeners="$(ss -H -ltnp 2>/dev/null | awk -v suffix=":$port" 'substr($4, length($4) - length(suffix) + 1) == suffix {print}')"
+    [[ -z "$listeners" ]] || die "TCP-порт $port уже занят; он нужен для Xray inbound:\n$listeners"
+}
+
 install_apt_packages() {
     (($# > 0)) || return 0
     export DEBIAN_FRONTEND=noninteractive
@@ -369,6 +376,25 @@ fi
 
 PANEL_PRESENT=0
 xui_service_exists && PANEL_PRESENT=1 || true
+CONFIGURE_XUI=0
+if (( INSTALL_XUI )); then
+    CONFIGURE_XUI=1
+elif (( INSTALL_NGINX && PANEL_PRESENT )); then
+    CONFIGURE_XUI=1
+elif (( INSTALL_NGINX )); then
+    die "режим Nginx → Xray требует установленную 3x-ui; выберите установку 3x-ui"
+fi
+
+if (( CONFIGURE_XUI )); then
+    [[ -f "$PROJECT_DIR/xui-xhttp-inbound/create.py" ]] || \
+        die "не найден модуль создания XHTTP inbound в $PROJECT_DIR/xui-xhttp-inbound"
+    if (( INSTALL_NGINX )); then
+        check_tcp_port_unused 1448
+    else
+        check_tcp_port_unused 443
+    fi
+fi
+
 if (( INSTALL_BLOCKLIST )) && { (( ! INSTALL_XUI )) || (( PANEL_PRESENT )); }; then
     [[ -f "$PROJECT_DIR/xui-threatblocklist/xui-threatblocklist.py" ]] || \
         die "не найден модуль xui-threatblocklist в $PROJECT_DIR"
@@ -379,14 +405,24 @@ fi
 
 (( INSTALL_XUI )) && install_3xui
 (( INSTALL_NGINX )) && setup_nginx_scheme
+if (( APPLY_TUNE )); then
+    [[ -f "$PROJECT_DIR/tune.sh" ]] || die "не найден $PROJECT_DIR/tune.sh"
+    bash "$PROJECT_DIR/tune.sh"
+fi
+if (( CONFIGURE_XUI )); then
+    if (( INSTALL_NGINX )); then
+        python3 "$PROJECT_DIR/xui-xhttp-inbound/create.py" \
+            --sni "$SNI_DOMAIN" --listen 127.0.0.1 --port 1448 \
+            --client-address "$NGINX_DOMAIN"
+    else
+        python3 "$PROJECT_DIR/xui-xhttp-inbound/create.py" \
+            --sni "$SNI_DOMAIN" --port 443
+    fi
+fi
 if (( INSTALL_BLOCKLIST )); then
     [[ -f "$PROJECT_DIR/xui-threatblocklist/xui-threatblocklist.py" ]] || \
         die "не найден модуль xui-threatblocklist в $PROJECT_DIR"
     python3 "$PROJECT_DIR/xui-threatblocklist/xui-threatblocklist.py" install
-fi
-if (( APPLY_TUNE )); then
-    [[ -f "$PROJECT_DIR/tune.sh" ]] || die "не найден $PROJECT_DIR/tune.sh"
-    bash "$PROJECT_DIR/tune.sh"
 fi
 
 echo
@@ -394,11 +430,11 @@ echo "Установка завершена."
 if (( INSTALL_NGINX )); then
     echo "Отдельный домен Nginx/сайта (проверен): $NGINX_DOMAIN"
     echo "Внешний SNI Xray (DNS проверен): $SNI_DOMAIN"
-    echo "Настройте XHTTP/REALITY inbound: serverNames $SNI_DOMAIN, target $SNI_DOMAIN:443, listen 127.0.0.1:1448. Клиент подключается к $NGINX_DOMAIN:443 с SNI $SNI_DOMAIN."
+    echo "Создан XHTTP/REALITY inbound на 127.0.0.1:1448 и один клиент out. Клиент подключается к $NGINX_DOMAIN:443 с SNI $SNI_DOMAIN."
     echo "Nginx направляет SNI $SNI_DOMAIN в Xray; остальные TLS-запросы — на локальный сайт $NGINX_DOMAIN. Откройте TCP 80 и 443 во внешнем firewall."
 elif [[ -n "$SNI_DOMAIN" ]]; then
     echo "SNI DNS проверен для 3x-ui: $SNI_DOMAIN"
-    echo "В 3x-ui настройте XHTTP/REALITY inbound: порт 443, serverNames $SNI_DOMAIN, target $SNI_DOMAIN:443. Клиент подключается к IP или адресу этого VPS и использует SNI $SNI_DOMAIN."
+    echo "Создан XHTTP/REALITY inbound на порту 443 и один клиент out; SNI/target: $SNI_DOMAIN. Клиентская ссылка выведена выше."
 fi
 if (( INSTALL_BLOCKLIST )); then
     echo "Статус blocklist: sudo /usr/local/sbin/xui-threatblocklist-update status"

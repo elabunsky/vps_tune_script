@@ -138,13 +138,21 @@ def running_xray() -> tuple[pathlib.Path, pathlib.Path]:
     raise SetupError("не найден работающий Xray с аргументом -c config.json")
 
 
-def has_xui_template(path: pathlib.Path) -> bool:
+def has_xui_database(path: pathlib.Path) -> bool:
     try:
         connection = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=3)
         try:
-            return connection.execute(
-                "SELECT 1 FROM settings WHERE key='xrayTemplateConfig'"
-            ).fetchone() is not None
+            tables = {
+                row[0]
+                for row in connection.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table'"
+                )
+            }
+            if not {"settings", "inbounds"}.issubset(tables):
+                return False
+            return {row[1] for row in connection.execute("PRAGMA table_info(settings)")} >= {
+                "key", "value"
+            }
         finally:
             connection.close()
     except sqlite3.Error:
@@ -159,7 +167,7 @@ def find_database() -> pathlib.Path:
         pathlib.Path("/usr/local/3x-ui/x-ui.db"),
     ]
     for path in known:
-        if path.is_file() and has_xui_template(path):
+        if path.is_file() and has_xui_database(path):
             return path.resolve()
     for root in (pathlib.Path("/etc"), pathlib.Path("/usr/local")):
         for directory, subdirs, files in os.walk(root):
@@ -168,9 +176,9 @@ def find_database() -> pathlib.Path:
                 subdirs[:] = []
             if "x-ui.db" in files:
                 candidate = pathlib.Path(directory) / "x-ui.db"
-                if has_xui_template(candidate):
+                if has_xui_database(candidate):
                     return candidate.resolve()
-    raise SetupError("не найдена база 3x-ui с настройкой xrayTemplateConfig")
+    raise SetupError("не найдена SQLite-база 3x-ui с таблицами settings и inbounds")
 
 
 def local_endpoint(host: str, port: int) -> str:
@@ -367,11 +375,17 @@ def ensure_routing_service(settings: dict) -> tuple[str, bool]:
         row = connection.execute(
             "SELECT value FROM settings WHERE key='xrayTemplateConfig'"
         ).fetchone()
-        if not row:
-            raise SetupError("в базе 3x-ui нет настройки xrayTemplateConfig")
-        original_template_value = row[0]
-        template = json.loads(original_template_value)
-        original_template = json.loads(original_template_value)
+        template_missing = row is None
+        if row:
+            original_template_value = row[0]
+            template = json.loads(original_template_value)
+        else:
+            # 3x-ui reads this setting from its built-in default on a fresh
+            # install and may not persist it until the operator changes it.
+            # Seed the setting from the running config before enabling the API.
+            original_template_value = None
+            template = json.loads(json.dumps(original_config))
+        original_template = json.loads(json.dumps(template))
     finally:
         connection.close()
 
@@ -380,18 +394,24 @@ def ensure_routing_service(settings: dict) -> tuple[str, bool]:
     config_bytes = (json.dumps(config, ensure_ascii=False, indent=2) + "\n").encode()
     template_value = json.dumps(template, ensure_ascii=False, indent=2)
     config_changed = config_path.read_bytes() != config_bytes
-    template_changed = original_template_value != template_value
+    template_changed = template_missing or original_template_value != template_value
     if config_changed or template_changed:
         backup_files(config_path, database_path)
         connection = sqlite3.connect(str(database_path), timeout=30)
         try:
             connection.execute("BEGIN IMMEDIATE")
-            connection.execute(
-                "UPDATE settings SET value=? WHERE key='xrayTemplateConfig'",
-                (template_value,),
-            )
-            if connection.total_changes == 0:
-                raise SetupError("не удалось сохранить xrayTemplateConfig")
+            if template_missing:
+                connection.execute(
+                    "INSERT INTO settings (key, value) VALUES ('xrayTemplateConfig', ?)",
+                    (template_value,),
+                )
+            else:
+                connection.execute(
+                    "UPDATE settings SET value=? WHERE key='xrayTemplateConfig'",
+                    (template_value,),
+                )
+                if connection.total_changes == 0:
+                    raise SetupError("не удалось сохранить xrayTemplateConfig")
             connection.commit()
         except Exception:
             connection.rollback()
@@ -403,7 +423,9 @@ def ensure_routing_service(settings: dict) -> tuple[str, bool]:
 
     ready = api_ready(pathlib.Path(settings["xray"]), api_server)
     restarted = False
-    activation_changed = original_config != config or original_template != template
+    activation_changed = (
+        original_config != config or original_template != template or template_missing
+    )
     if activation_changed or not ready:
         try:
             command(["systemctl", "restart", settings["xui_service"]], timeout=180)
@@ -422,10 +444,15 @@ def ensure_routing_service(settings: dict) -> tuple[str, bool]:
                     connection = sqlite3.connect(str(database_path), timeout=30)
                     try:
                         connection.execute("BEGIN IMMEDIATE")
-                        connection.execute(
-                            "UPDATE settings SET value=? WHERE key='xrayTemplateConfig'",
-                            (original_template_value,),
-                        )
+                        if template_missing:
+                            connection.execute(
+                                "DELETE FROM settings WHERE key='xrayTemplateConfig'"
+                            )
+                        else:
+                            connection.execute(
+                                "UPDATE settings SET value=? WHERE key='xrayTemplateConfig'",
+                                (original_template_value,),
+                            )
                         connection.commit()
                     finally:
                         connection.close()
@@ -659,10 +686,14 @@ def persist(config: dict, database_path: pathlib.Path, config_path: pathlib.Path
         row = connection.execute(
             "SELECT value FROM settings WHERE key='xrayTemplateConfig'"
         ).fetchone()
-        if not row:
-            raise SetupError("в базе 3x-ui нет настройки xrayTemplateConfig")
-        template_value = row[0]
-        template = json.loads(template_value)
+        if row:
+            template_value = row[0]
+            template = json.loads(template_value)
+        else:
+            # Keep live-only updates compatible with a fresh panel database
+            # even if RoutingService was configured by another installer.
+            template_value = None
+            template = json.loads(config_path.read_text(encoding="utf-8"))
         entries = next(
             rule["ip"]
             for rule in config["routing"]["rules"]
@@ -677,10 +708,16 @@ def persist(config: dict, database_path: pathlib.Path, config_path: pathlib.Path
             backup_files(config_path, database_path)
         if template_changed:
             connection.execute("BEGIN IMMEDIATE")
-            connection.execute(
-                "UPDATE settings SET value=? WHERE key='xrayTemplateConfig'",
-                (new_template_value,),
-            )
+            if template_value is None:
+                connection.execute(
+                    "INSERT INTO settings (key, value) VALUES ('xrayTemplateConfig', ?)",
+                    (new_template_value,),
+                )
+            else:
+                connection.execute(
+                    "UPDATE settings SET value=? WHERE key='xrayTemplateConfig'",
+                    (new_template_value,),
+                )
             if connection.total_changes == 0:
                 raise SetupError("не удалось сохранить xrayTemplateConfig")
             connection.commit()

@@ -20,7 +20,7 @@ Check the timer and active Xray rule:
 
     sudo python3 xui-threatblocklist.py status
 
-The installer detects the running 3x-ui service, Xray binary and config, and 3x-ui database. It enables RoutingService in both the runtime config and 3x-ui template. If the API inbound or route is missing, it creates one bound to loopback. It backs up the config and database, then restarts 3x-ui once if a config change is needed; this brief interruption activates the API. Existing API listeners are restricted to loopback. If Xray does not expose the API after that restart, installation stops and reports the error.
+The installer detects the running 3x-ui service, Xray binary and config, and 3x-ui database. It enables RoutingService in both the runtime config and 3x-ui template. A fresh 3x-ui database may not yet contain a saved `xrayTemplateConfig` row; the updater seeds it from the running config on first setup. If the API inbound or route is missing, it creates one bound to loopback. It backs up the config and database, then restarts 3x-ui once if a config change is needed; this brief interruption activates the API. Existing API listeners are restricted to loopback. If Xray does not expose the API after that restart, installation stops and reports the error.
 
 ## Sources and schedule
 
@@ -65,4 +65,4 @@ This is not a complete list of every botnet. Spamhaus and Feodo publish the spec
 
 Обновляются Spamhaus DROP IPv4/IPv6 не чаще раза в сутки и рекомендованный список Feodo Tracker каждые 15 минут. Таймер стартует через три минуты после загрузки VPS, затем срабатывает каждые 15 минут.
 
-Установщик включает RoutingService в runtime-конфигурации и шаблоне 3x-ui. При необходимости он добавляет API inbound и маршрут, привязанные только к loopback, делает резервные копии конфигурации и базы, затем один раз перезапускает 3x-ui для применения. Для последующих обновлений перезапуски не нужны.
+Установщик включает RoutingService в runtime-конфигурации и шаблоне 3x-ui. В свежей базе 3x-ui строка `xrayTemplateConfig` может ещё отсутствовать; модуль создаёт её из текущей runtime-конфигурации. При необходимости он добавляет API inbound и маршрут, привязанные только к loopback, делает резервные копии конфигурации и базы, затем один раз перезапускает 3x-ui для применения. Для последующих обновлений перезапуски не нужны.
