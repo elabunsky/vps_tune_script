@@ -2,7 +2,7 @@
 
 ## Dynamic 3x-ui / Xray threat blocklist
 
-Отдельный модуль проекта для 3x-ui/Xray: находит панель, конфигурацию, базу 3x-ui и локальный RoutingService. Загружает Spamhaus DROP и Feodo Tracker, формирует IP/CIDR-правило маршрутизации и применяет его через Xray API без перезапуска панели или Xray. Feodo обновляется каждые 15 минут, Spamhaus — раз в сутки.
+Отдельный модуль проекта для 3x-ui/Xray: находит панель, конфигурацию и базу 3x-ui, сам включает RoutingService, загружает Spamhaus DROP и Feodo Tracker и применяет IP/CIDR-правило через Xray API. Если локальный API/RoutingService ещё не активен, установка настроит его и один раз перезапустит 3x-ui; клиенты кратковременно переподключатся. Дальнейшие обновления работают без перезапусков. Feodo обновляется каждые 15 минут, Spamhaus — раз в сутки.
 
 Быстрая установка на VPS:
 
@@ -12,7 +12,7 @@
     sudo python3 xui-threatblocklist.py install
     sudo python3 /usr/local/sbin/xui-threatblocklist-update status
 
-Это отдельный модуль: обычный запуск tune.sh его не устанавливает. Для live-обновлений нужен включённый локальный RoutingService; если его нет, установщик сообщит об этом и остановится. Подробности и IP-исключения: [xui-threatblocklist/README.md](xui-threatblocklist/README.md).
+Это отдельный модуль: обычный запуск tune.sh его не устанавливает. Он сам включает локальный RoutingService и при необходимости перезапускает 3x-ui один раз для активации. Подробности и IP-исключения: [xui-threatblocklist/README.md](xui-threatblocklist/README.md).
 
 ## Сначала настройте свой домен для SNI и HTTPS
 
