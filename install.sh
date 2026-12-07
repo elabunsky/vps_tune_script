@@ -27,25 +27,19 @@ ask_yes_no() {
 }
 
 ask_sni() {
-    read -r -p "Домен SNI, указывающий на этот VPS: " SNI_DOMAIN || die "не удалось прочитать SNI"
+    read -r -p "SNI-домен для Xray/REALITY (может быть внешним сайтом): " SNI_DOMAIN || die "не удалось прочитать SNI"
     SNI_DOMAIN="${SNI_DOMAIN,,}"
     [[ -n "$SNI_DOMAIN" ]] || die "домен SNI обязателен для выбранных компонентов"
 }
 
 ask_nginx_domain() {
-    local answer
-    if [[ -n "$SNI_DOMAIN" ]]; then
-        read -r -p "Домен для Nginx [$SNI_DOMAIN] (Enter — использовать его): " answer || die "не удалось прочитать домен Nginx"
-        NGINX_DOMAIN="${answer:-$SNI_DOMAIN}"
-    else
-        read -r -p "Домен для Nginx и HTTPS-сайта: " NGINX_DOMAIN || die "не удалось прочитать домен Nginx"
-    fi
+    read -r -p "Отдельный домен для Nginx и HTTPS-сайта (DNS должен вести на этот VPS): " NGINX_DOMAIN || die "не удалось прочитать домен Nginx"
     NGINX_DOMAIN="${NGINX_DOMAIN,,}"
     [[ -n "$NGINX_DOMAIN" ]] || die "домен для Nginx обязателен"
 }
 
-validate_sni() {
-    python3 - "$1" <<'PY'
+validate_domain() {
+    python3 - "$1" "$2" <<'PY'
 import ipaddress
 import re
 import socket
@@ -53,6 +47,7 @@ import sys
 import urllib.request
 
 raw = sys.argv[1].strip().rstrip(".")
+mode = sys.argv[2]
 try:
     domain = raw.encode("idna").decode("ascii").lower()
 except UnicodeError:
@@ -81,6 +76,14 @@ except OSError as exc:
 if not resolved:
     sys.exit(f"DNS не вернул адреса для {domain}")
 
+families = {address.version for address in resolved}
+if mode == "sni":
+    print(f"{domain}|{' '.join(str(version) for version in sorted(families))}")
+    print(f"SNI DNS проверен: {domain} разрешается; для Xray SNI может указывать на внешний сайт.", file=sys.stderr)
+    sys.exit(0)
+if mode != "nginx":
+    sys.exit("неизвестный режим проверки домена")
+
 opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 public = set()
 for version, url in (
@@ -107,9 +110,8 @@ if wrong:
         f"внешние IP VPS: {public_text}. Проверьте A/AAAA и отключите CDN-проксирование."
     )
 
-families = {address.version for address in resolved}
 print(f"{domain}|{' '.join(str(version) for version in sorted(families))}")
-print(f"SNI проверен: {domain} разрешается только в публичный IP этого VPS.", file=sys.stderr)
+print(f"Домен Nginx проверен: {domain} разрешается только в публичный IP этого VPS.", file=sys.stderr)
 PY
 }
 
@@ -280,7 +282,7 @@ __IPV6_STREAM__
 NGINX
     local tmp_stream
     tmp_stream="$(mktemp)"
-    sed -e "s/__SNI__/$NGINX_DOMAIN/g" -e "s/__IPV6_STREAM__/$ipv6_stream/" "$NGINX_STREAM_CONF" > "$tmp_stream"
+    sed -e "s/__SNI__/$SNI_DOMAIN/g" -e "s/__IPV6_STREAM__/$ipv6_stream/" "$NGINX_STREAM_CONF" > "$tmp_stream"
     cat "$tmp_stream" > "$NGINX_STREAM_CONF"
     rm -f -- "$tmp_stream"
     chmod 0644 "$NGINX_STREAM_CONF"
@@ -296,7 +298,7 @@ NGINX
         nginx -t && systemctl reload nginx || true
         die "не удалось перечитать Nginx; stream-конфиг удалён, временный HTTP-сайт оставлен"
     fi
-    echo "Nginx готов: :443 → Xray 127.0.0.1:1448 для SNI $NGINX_DOMAIN; прочий TLS → 127.0.0.1:8443."
+    echo "Nginx готов: :443 → Xray 127.0.0.1:1448 для SNI $SNI_DOMAIN; прочий TLS → HTTPS-сайт $NGINX_DOMAIN на 127.0.0.1:8443."
 }
 
 [[ $EUID -eq 0 ]] || die "запустите от root: sudo ./install.sh"
@@ -316,17 +318,20 @@ INSTALL_NGINX=0
 INSTALL_BLOCKLIST=0
 APPLY_TUNE=0
 SNI_DOMAIN=""
-SNI_HAS_IPV6=0
 NGINX_DOMAIN=""
 NGINX_HAS_IPV6=0
 CERTBOT_EMAIL=""
 
 if ask_yes_no "Установить 3x-ui?"; then
     INSTALL_XUI=1
-    ask_sni
 fi
 if ask_yes_no "Настроить Nginx со stream на :443 и локальным HTTPS-сайтом?"; then
     INSTALL_NGINX=1
+fi
+if (( INSTALL_XUI || INSTALL_NGINX )); then
+    ask_sni
+fi
+if (( INSTALL_NGINX )); then
     ask_nginx_domain
     read -r -p "Email для уведомлений Let's Encrypt (можно оставить пустым): " CERTBOT_EMAIL || die "не удалось прочитать email"
 fi
@@ -338,26 +343,19 @@ if ask_yes_no "После установки применить настройк
 fi
 
 if [[ -n "$SNI_DOMAIN" ]]; then
-    echo "Проверяю SNI до установки компонентов…"
-    SNI_CHECK="$(validate_sni "$SNI_DOMAIN")" || die "проверка SNI не пройдена; ничего не устанавливалось"
+    echo "Проверяю DNS SNI до установки компонентов…"
+    SNI_CHECK="$(validate_domain "$SNI_DOMAIN" sni)" || die "проверка SNI не пройдена; ничего не устанавливалось"
     SNI_DOMAIN="${SNI_CHECK%%|*}"
-    SNI_FAMILIES="${SNI_CHECK#*|}"
-    if [[ " $SNI_FAMILIES " == *" 6 "* ]]; then
-        SNI_HAS_IPV6=1
-    fi
 fi
 if [[ -n "$NGINX_DOMAIN" ]]; then
-    if [[ "$NGINX_DOMAIN" == "$SNI_DOMAIN" ]]; then
-        NGINX_DOMAIN="$SNI_DOMAIN"
-        NGINX_HAS_IPV6="$SNI_HAS_IPV6"
-    else
-        echo "Проверяю домен Nginx до установки компонентов…"
-        NGINX_CHECK="$(validate_sni "$NGINX_DOMAIN")" || die "проверка домена Nginx не пройдена; ничего не устанавливалось"
-        NGINX_DOMAIN="${NGINX_CHECK%%|*}"
-        NGINX_FAMILIES="${NGINX_CHECK#*|}"
-        if [[ " $NGINX_FAMILIES " == *" 6 "* ]]; then
-            NGINX_HAS_IPV6=1
-        fi
+    [[ "$NGINX_DOMAIN" != "$SNI_DOMAIN" ]] || \
+        die "укажите отдельный домен Nginx: он должен отличаться от SNI Xray"
+    echo "Проверяю отдельный домен Nginx до установки компонентов…"
+    NGINX_CHECK="$(validate_domain "$NGINX_DOMAIN" nginx)" || die "проверка домена Nginx не пройдена; ничего не устанавливалось"
+    NGINX_DOMAIN="${NGINX_CHECK%%|*}"
+    NGINX_FAMILIES="${NGINX_CHECK#*|}"
+    if [[ " $NGINX_FAMILIES " == *" 6 "* ]]; then
+        NGINX_HAS_IPV6=1
     fi
 fi
 
@@ -394,20 +392,13 @@ fi
 echo
 echo "Установка завершена."
 if (( INSTALL_NGINX )); then
-    echo "Проверенный домен Nginx/SNI для XHTTP: $NGINX_DOMAIN"
-    if (( INSTALL_XUI )); then
-        cat <<EOF
-В 3x-ui вручную создайте inbound: транспорт xhttp, REALITY serverNames $NGINX_DOMAIN.
-Внешний порт подключения — 443; inbound слушает 127.0.0.1:1448, target — 127.0.0.1:8443.
-В клиенте укажите порт 443 и SNI/serverName $NGINX_DOMAIN. Откройте TCP 80 и 443 во внешнем firewall.
-EOF
-    else
-        echo "Для Xray используйте транспорт xhttp, serverNames $NGINX_DOMAIN и inbound на 127.0.0.1:1448; внешний порт подключения — 443."
-        echo "Target для локального HTTPS-сайта: 127.0.0.1:8443. Откройте TCP 80 и 443 во внешнем firewall."
-    fi
+    echo "Отдельный домен Nginx/сайта (проверен): $NGINX_DOMAIN"
+    echo "Внешний SNI Xray (DNS проверен): $SNI_DOMAIN"
+    echo "Настройте XHTTP/REALITY inbound: serverNames $SNI_DOMAIN, target $SNI_DOMAIN:443, listen 127.0.0.1:1448. Клиент подключается к $NGINX_DOMAIN:443 с SNI $SNI_DOMAIN."
+    echo "Nginx направляет SNI $SNI_DOMAIN в Xray; остальные TLS-запросы — на локальный сайт $NGINX_DOMAIN. Откройте TCP 80 и 443 во внешнем firewall."
 elif [[ -n "$SNI_DOMAIN" ]]; then
-    echo "SNI проверен для 3x-ui: $SNI_DOMAIN"
-    echo "В 3x-ui вручную настройте XHTTP/REALITY inbound на порт 443 с этим serverName и используйте тот же SNI в клиенте."
+    echo "SNI DNS проверен для 3x-ui: $SNI_DOMAIN"
+    echo "В 3x-ui настройте XHTTP/REALITY inbound: порт 443, serverNames $SNI_DOMAIN, target $SNI_DOMAIN:443. Клиент подключается к IP или адресу этого VPS и использует SNI $SNI_DOMAIN."
 fi
 if (( INSTALL_BLOCKLIST )); then
     echo "Статус blocklist: sudo /usr/local/sbin/xui-threatblocklist-update status"
