@@ -286,7 +286,7 @@ sudo ./tune.sh --nginx-only --restart-nginx  # apply master limits now
 ./stat.sh --access             # Moscow HTTPS panel URL, credentials and VPN URI over SSH
 ```
 
-## Dynamic 3x-ui threat blocklist / Динамический блок-лист угроз
+## Dynamic 3x-ui / Xray threat blocklist
 
 Optional standalone utility for 3x-ui/Xray. It detects the panel, Xray config, database and local RoutingService, then installs a 15-minute feed updater. Rules are applied live through Xray API without restarting the panel or Xray. See [xui-threatblocklist/README.md](xui-threatblocklist/README.md) for requirements, feeds and IP exclusions.
 
