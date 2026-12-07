@@ -1,5 +1,19 @@
 # vps_tune_script
 
+## Dynamic 3x-ui / Xray threat blocklist
+
+Отдельный модуль проекта для 3x-ui/Xray: находит панель, конфигурацию, базу 3x-ui и локальный RoutingService. Загружает Spamhaus DROP и Feodo Tracker, формирует IP/CIDR-правило маршрутизации и применяет его через Xray API без перезапуска панели или Xray. Feodo обновляется каждые 15 минут, Spamhaus — раз в сутки.
+
+Быстрая установка на VPS:
+
+    git clone https://github.com/elabunsky/vps_tune_script.git
+    cd vps_tune_script/xui-threatblocklist
+    sudo python3 xui-threatblocklist.py detect
+    sudo python3 xui-threatblocklist.py install
+    sudo python3 /usr/local/sbin/xui-threatblocklist-update status
+
+Это отдельный модуль: обычный запуск tune.sh его не устанавливает. Для live-обновлений нужен включённый локальный RoutingService; если его нет, установщик сообщит об этом и остановится. Подробности и IP-исключения: [xui-threatblocklist/README.md](xui-threatblocklist/README.md).
+
 ## Сначала настройте свой домен для SNI и HTTPS
 
 **Для описанной здесь схемы крайне рекомендуется настроить собственный домен, который указывает на тот же IP, что и VPN-сервер**, и работающий HTTPS-сайт на Nginx. Например, `vpn.example.com` → публичный IPv4 вашего VPS. Если публикуете AAAA, IPv6 тоже должен вести на этот сервер и обслуживаться им. Это даёт контроль над DNS, сертификатом и сайтом, используемым как TLS-цель; не гарантирует обход блокировок. Собственный домен — рекомендация для этой схемы, а не обязательное требование протокола REALITY.
@@ -285,14 +299,6 @@ sudo ./tune.sh --nginx-only --restart-nginx  # apply master limits now
 ./stat.sh                      # one-screen health report (read-only, no root)
 ./stat.sh --access             # Moscow HTTPS panel URL, credentials and VPN URI over SSH
 ```
-
-## Dynamic 3x-ui / Xray threat blocklist
-
-Optional standalone utility for 3x-ui/Xray. It detects the panel, Xray config, database and local RoutingService, then installs a 15-minute feed updater. Rules are applied live through Xray API without restarting the panel or Xray. See [xui-threatblocklist/README.md](xui-threatblocklist/README.md) for requirements, feeds and IP exclusions.
-
-    cd xui-threatblocklist
-    sudo python3 xui-threatblocklist.py detect
-    sudo python3 xui-threatblocklist.py install
 
 ## Verifying the result
 
