@@ -49,6 +49,8 @@ When 3x-ui or Nginx is selected, the installer asks for an Xray SNI and verifies
 
 SNI для Xray/REALITY и домен локального сайта Nginx — разные значения. SNI может быть внешним TLS-сайтом (например, `ruutu.fi`) и не обязан разрешаться в IP VPS. Домен для Nginx должен принадлежать вам и напрямую указывать на VPS, потому что на него выпускается сертификат и с него отдается локальный сайт.
 
+Важно для REALITY: Xray пересылает не прошедшие проверку подключения на `target`. Если выбранный сайт находится за CDN, VPS может стать TCP-форвардером к CDN и быть использован после сканирования. Nginx отсеивает подключения с другими SNI, но это не ограничивает трафик, который пришёл с ожидаемым SNI. [Предупреждение и детали в документации Xray](https://xtls.github.io/en/config/transports/reality.html).
+
 Общая схема настройки:
 
 1. Для локального сайта создайте отдельную DNS-запись A на IP VPS. Публикуйте AAAA, только если IPv6 тоже ведёт на VPS. Не включайте CDN-проксирование для домена Nginx: Certbot должен проверить доступность порта 80.
@@ -217,6 +219,8 @@ python3 -m unittest discover -s tests -v           # тесты без root и �
 ## Xray SNI and a separate Nginx domain
 
 Keep the Xray/REALITY SNI separate from the Nginx website domain. The SNI can be an external TLS site (for example, `ruutu.fi`) and does not have to resolve to the VPS. The Nginx domain must be yours and point directly to the VPS because it is used for the local website and its certificate.
+
+REALITY forwards unauthenticated connections to its `target`. If the selected site is behind a CDN, the VPS can become a TCP forwarder to that CDN and may be abused after scanning. Nginx filters other SNI values but does not limit traffic sent with the expected SNI. See [Xray's warning](https://xtls.github.io/en/config/transports/reality.html).
 
 Create an A record for the Nginx domain pointing to the VPS, and publish AAAA only if IPv6 reaches the VPS. Avoid CDN proxying for this domain so Certbot can validate port 80. Configure the local HTTPS site and its automatically renewed certificate for this domain, listening on `127.0.0.1:8443`. If Nginx owns public `:443`, enable `stream` / `ssl_preread` and map the Xray SNI to the local inbound `127.0.0.1:1448`; send other SNI to the local HTTPS site. The stream listener passes TLS through rather than terminating it.
 
