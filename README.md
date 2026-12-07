@@ -5,7 +5,7 @@
 Для первого запуска на Debian/Ubuntu:
 
 ```bash
-git clone https://github.com/elabunsky/vps_tune_script.git
+git clone --depth 1 --single-branch --branch main https://github.com/elabunsky/vps_tune_script.git
 cd vps_tune_script
 sudo ./install.sh
 ```
@@ -31,7 +31,7 @@ When 3x-ui is selected, the installer asks for an SNI domain and checks its DNS 
 
 Быстрая установка на VPS:
 
-    git clone https://github.com/elabunsky/vps_tune_script.git
+    git clone --depth 1 --single-branch --branch main https://github.com/elabunsky/vps_tune_script.git
     cd vps_tune_script/xui-threatblocklist
     sudo python3 xui-threatblocklist.py detect
     sudo python3 xui-threatblocklist.py install
