@@ -10,12 +10,12 @@ cd vps_tune_script
 sudo ./install.sh
 ```
 
-Установщик задаёт четыре вопроса; пустой ответ означает «нет». Сначала он собирает выбор и, если нужен SNI, проверяет домен **до установки компонентов**: DNS A/AAAA должен указывать напрямую на публичный IP этого VPS. Если DNS не совпадает или использует CDN-проксирование, установщик остановится.
+Установщик задаёт четыре вопроса; пустой ответ означает «нет». Сначала он собирает выбор и проверяет нужный домен **до установки компонентов**: DNS A/AAAA должен указывать напрямую на публичный IP этого VPS. Если DNS не совпадает или использует CDN-проксирование, установщик остановится.
 
-1. **3x-ui** — запускает официальный интерактивный установщик [MHSanaei/3x-ui](https://github.com/MHSanaei/3x-ui/wiki/Installation). SNI показывается для последующей настройки REALITY в панели.
-2. **Nginx и локальный HTTPS-сайт** — ставит Nginx, stream-модуль и Certbot, запрашивает необязательный email для уведомлений, получает сертификат Let's Encrypt и настраивает маршрутизацию публичного `:443`: указанный SNI → Xray на `127.0.0.1:1448`, остальные TLS-запросы → локальный HTTPS-сайт на `127.0.0.1:8443`. Порты TCP 80 и 443 должны быть доступны извне; firewall установщик не меняет. После установки вручную создайте в 3x-ui REALITY inbound с адресом `127.0.0.1`, портом `1448`, `serverNames` с проверенным доменом и `target` `127.0.0.1:8443`. Установщик не создаёт inbound или клиентов в панели.
+1. **3x-ui** — запускает официальный интерактивный установщик [MHSanaei/3x-ui](https://github.com/MHSanaei/3x-ui/wiki/Installation). Перед установкой проверяет SNI; после установки вручную создайте XHTTP/REALITY inbound и укажите тот же SNI в `serverNames` и клиентах. Без Nginx inbound принимает подключения на порту `443`.
+2. **Nginx и локальный HTTPS-сайт** — запрашивает домен Nginx (Enter использует введённый SNI), проверяет его до установки, ставит Nginx, stream-модуль и Certbot, получает сертификат Let's Encrypt и настраивает маршрутизацию публичного `:443`: SNI домена Nginx → Xray на `127.0.0.1:1448`, остальные TLS-запросы → локальный HTTPS-сайт на `127.0.0.1:8443`. Для Xray вручную создайте XHTTP/REALITY inbound, слушающий `127.0.0.1:1448`, с `serverNames` домена Nginx и `target` `127.0.0.1:8443`; клиент подключается к порту `443` с тем же SNI. Порты TCP 80 и 443 должны быть доступны извне; firewall установщик не меняет. Установщик не создаёт inbound или клиентов в панели.
 3. **Dynamic 3x-ui / Xray threat blocklist** — устанавливает отдельный модуль. Если для включения RoutingService потребуется перезапуск 3x-ui, скрипт модуля предупредит об этом и выполнит его один раз.
-4. **Настройки `tune.sh`** — запускает полный `tune.sh` последним шагом после остальных выбранных установок. Это обычный режим без `--restart-xray`; если изменится sniffing, скрипт покажет команду для перезапуска Xray.
+4. **Настройки `tune.sh`** — запускает полный `tune.sh` последним шагом после остальных выбранных установок. Если `/dev/zram0` ещё нет, скрипт предложит размер ZRAM: 1×, 1,5× или 2× RAM либо свой размер в МиБ. Существующий ZRAM не изменяется. Это обычный режим без `--restart-xray`; если изменится sniffing, скрипт покажет команду для перезапуска Xray.
 
 Установщик работает от root и требует systemd, Python 3 и доступ в интернет. Для автоматической схемы Nginx порты 80/443 должны быть свободны для указанных служб. Существующие файлы конфигурации установщик не перезаписывает.
 
@@ -23,7 +23,7 @@ sudo ./install.sh
 
 On a Debian or Ubuntu VPS, run `sudo ./install.sh` from the project checkout. It asks whether to install 3x-ui, configure Nginx with a local HTTPS site, install the dynamic threat blocklist, and apply the full `tune.sh` settings. Blank answers mean no. All choices are collected before installation.
 
-When 3x-ui or the Nginx scheme is selected, the installer asks for an SNI domain and checks that every DNS A/AAAA address matches this VPS's public IP before installing components. The Nginx option installs Certbot, asks for an optional notification email, and routes public TCP `:443` traffic for that SNI to Xray at `127.0.0.1:1448`; other TLS traffic goes to the local HTTPS site at `127.0.0.1:8443`. TCP ports 80 and 443 must be reachable from outside. Create the matching REALITY inbound in 3x-ui manually; the installer does not create panel inbounds or clients. The `tune.sh` option runs its normal full mode without restarting Xray; it prints a restart command if the sniffing config changes.
+When 3x-ui is selected, the installer asks for an SNI domain and checks its DNS A/AAAA answers against this VPS's public IP before installing components. Use XHTTP transport and port `443` for a direct inbound. The Nginx option separately asks for its domain (Enter reuses the SNI), validates it before installation, and routes public TCP `:443` traffic for that domain's SNI to Xray at `127.0.0.1:1448`; other TLS traffic goes to the local HTTPS site at `127.0.0.1:8443`. For that layout, create an XHTTP/REALITY inbound listening on `127.0.0.1:1448`, with the checked Nginx domain as `serverNames`, and use port `443` plus the same SNI in clients. It installs Certbot and asks for an optional notification email. TCP ports 80 and 443 must be reachable from outside. The installer does not create panel inbounds or clients. The `tune.sh` option runs its normal full mode without restarting Xray; it prints a restart command if the sniffing config changes. If zram is absent, `tune.sh` prompts for 1x, 1.5x, 2x RAM or a custom MiB size; existing zram is left as is.
 
 ## Dynamic 3x-ui / Xray threat blocklist
 
@@ -48,7 +48,7 @@ When 3x-ui or the Nginx scheme is selected, the installer asks for an SNI domain
 1. Создайте DNS-запись A на IP VPS, без CDN-проксирования для прямого подключения REALITY. Выпустите сертификат на этот домен и настройте автоматическое продление. Для HTTP-01 обеспечьте доступность challenge на порту 80; при другой схеме используйте DNS-01.
 2. Настройте HTTPS-виртуальный хост Nginx с `server_name vpn.example.com`, сертификатом для этого имени, TLS 1.2/1.3 и обычной страницей. В схеме ниже сайт слушает **`127.0.0.1:8443`**, поддерживает TLS 1.3 и HTTP/2. Внутренние порты не нужно открывать наружу.
 3. Если Nginx принимает общий публичный `:443`, включите модуль `stream` с `ssl_preread`. В `stream {}` задайте `map $ssl_preread_server_name`: `vpn.example.com` → локальный inbound Xray, например `127.0.0.1:1448`, а `default` → локальный HTTPS-сайт `127.0.0.1:8443`. В stream-сервере используются `listen 443`, `ssl_preread on` и `proxy_pass` на результат map. Здесь TLS проходит насквозь до Xray; сертификат сайта настраивается в HTTP-сервере Nginx. Один и тот же адрес `:443` не должен одновременно слушаться Xray и HTTP-сервером Nginx.
-4. В REALITY inbound укажите `serverNames: ["vpn.example.com"]`, а `target: "127.0.0.1:8443"` (в старых конфигурациях — `dest`). В клиенте SNI / `serverName` — тот же домен; адрес подключения — домен или IP этого VPS. Неавторизованный TLS-трафик Xray направит на локальный сайт. **Не задавайте target как `vpn.example.com:443`**, если домен ведёт на этот же вход Nginx: получится петля Nginx → Xray → Nginx. Для XHTTP также согласуйте path и Host клиента с inbound.
+4. Для Nginx-схемы настройте Xray inbound с транспортом **XHTTP** и REALITY: `serverNames: ["vpn.example.com"]`, локальное прослушивание `127.0.0.1:1448`, `target: "127.0.0.1:8443"` (в старых конфигурациях — `dest`). Снаружи клиент подключается на порт **443** и использует тот же SNI / `serverName`; адрес подключения — домен или IP этого VPS. Без Nginx XHTTP inbound принимает соединения непосредственно на публичном порту `443`. **Не задавайте target как `vpn.example.com:443`**, если домен ведёт на этот же вход Nginx: получится петля Nginx → Xray → Nginx. Согласуйте path и Host клиента с inbound.
 5. Проверьте DNS, `nginx -t`, конфиг Xray и HTTPS из внешней сети (`curl -I https://vpn.example.com`), затем подключение VPN. Локальный сайт можно проверить через `curl --resolve vpn.example.com:8443:127.0.0.1 https://vpn.example.com:8443/`. Reload Nginx выполняйте после успешной проверки; отдельно проверяйте продление сертификата.
 
 Схема: **клиент → Nginx stream :443 → Xray REALITY 127.0.0.1:1448 → локальный HTTPS-сайт 127.0.0.1:8443 для обычных TLS-запросов**. Авторизованный VPN-трафик обрабатывается Xray. SNI-маршрутизация различает имена, а не браузер и VPN с одинаковым именем.
@@ -72,7 +72,7 @@ When 3x-ui or the Nginx scheme is selected, the installer asks for an SNI domain
 ## Что настраивает
 
 ### 1. Своп / zram
-Скрипт проверяет наличие `/dev/zram0`: если его нет — устанавливает пакет модулей ядра (`linux-modules-extra`, при необходимости), создаёт zram-устройство **1536 МиБ, lz4, приоритет 100** (как на `moscow`) и сохраняет автозапуск через systemd-юнит `zram-setup.service`. Если zram уже есть — только тюнит поведение.
+Скрипт проверяет наличие `/dev/zram0`: если его нет, интерактивный запуск предлагает размер **1×, 1,5× или 2× физической RAM либо своё значение в МиБ** (по умолчанию выбран вариант 1,5×). Затем создаёт zram с алгоритмом lz4, приоритетом 100 и автозапуском через `zram-setup.service`. Для неинтерактивного запуска по умолчанию остаётся 1536 МиБ; размер можно задать параметром `--zram-size` (64–1048576 МиБ). Если zram уже есть, его размер не меняется.
 
 | Параметр | Значение | Зачем |
 |---|---|---|
@@ -160,6 +160,8 @@ sudo ./tune.sh --restart-xray  # после патча сниффинга — р
 sudo ./tune.sh --nginx-only --dry-run  # только план Nginx
 sudo ./tune.sh --nginx-only            # Nginx: backup + проверка + reload
 sudo ./tune.sh --nginx-only --restart-nginx  # применить лимиты master сейчас
+sudo ./tune.sh --zram-size 1.5x        # новый zram размером 1,5× RAM
+sudo ./tune.sh --zram-size 2048        # новый zram размером 2048 МиБ
 ./stat.sh                      # сводка здоровья (без root, ничего не меняет)
 ./stat.sh --access             # HTTPS-панель Moscow, логин, пароль и VPN URI через SSH
 ```
@@ -212,7 +214,7 @@ python3 -m unittest discover -s tests -v           # тесты без root и �
 
 Create a real HTTPS site in Nginx with a valid, automatically renewed certificate, matching `server_name`, TLS 1.3 and HTTP/2, listening on `127.0.0.1:8443`. Expose the certificate challenge on port 80 for HTTP-01, or use DNS-01. If Nginx owns public `:443`, enable `stream` / `ssl_preread` and map the domain to a local Xray inbound such as `127.0.0.1:1448`; send unknown SNI to the local HTTPS site. The stream listener passes TLS through rather than terminating it. Keep backend ports local and avoid competing listeners on public `:443`.
 
-Set REALITY `serverNames` to your domain and `target` (formerly `dest`) to `127.0.0.1:8443`. Use the same client SNI / `serverName`; the connection address can be the domain or the VPS IP. Ordinary unauthenticated TLS connections reach the local site through Xray. **Do not target your domain's public port 443 when it routes back to the same Xray inbound: this creates a loop.** With XHTTP, also match the client's path and Host to the inbound.
+Use the **XHTTP** transport with REALITY. With Nginx, set `serverNames` and the client SNI / `serverName` to the checked domain, bind Xray locally at `127.0.0.1:1448`, and set the REALITY `target` (formerly `dest`) to `127.0.0.1:8443`. Clients connect to public port **443**. Without Nginx, the XHTTP inbound listens directly on public port `443`. Ordinary unauthenticated TLS connections reach the local site through Xray. **Do not target your domain's public port 443 when it routes back to the same Xray inbound: this creates a loop.** Match the client's XHTTP path and Host to the inbound.
 
 Validate DNS, `nginx -t`, the Xray configuration, external HTTPS and a VPN connection before applying changes. Test certificate renewal separately. `tune.sh` only tunes Nginx limits; DNS, certificates, stream routing and REALITY inbounds must be configured separately. SNI routing distinguishes names, not browser and VPN traffic sharing the same name.
 
@@ -233,7 +235,7 @@ Requires Linux with systemd, primarily Debian/Ubuntu. The Nginx section needs ro
 ## What it configures
 
 ### 1. Swap / zram
-The script checks whether `/dev/zram0` exists: if not, it installs the kernel modules package (`linux-modules-extra`, when needed), creates a **1536 MiB, lz4, priority 100** zram device (matching `moscow`) and persists auto-start via the `zram-setup.service` systemd unit. If zram already exists, it only tunes the behaviour.
+The script checks whether `/dev/zram0` exists: if absent, an interactive run offers **1x, 1.5x or 2x physical RAM, or a custom MiB size** (1.5x is the default choice). It then creates zram with lz4, priority 100 and auto-start via `zram-setup.service`. Non-interactive runs keep the 1536 MiB default unless `--zram-size` is supplied (valid range: 64–1048576 MiB). An existing zram device is left at its current size.
 
 | Parameter | Value | Why |
 |---|---|---|
@@ -321,6 +323,8 @@ sudo ./tune.sh --restart-xray  # after the sniffing patch — restart x-ui/xray
 sudo ./tune.sh --nginx-only --dry-run  # Nginx plan only
 sudo ./tune.sh --nginx-only            # Nginx: backup + validation + reload
 sudo ./tune.sh --nginx-only --restart-nginx  # apply master limits now
+sudo ./tune.sh --zram-size 1.5x        # create zram sized at 1.5x RAM
+sudo ./tune.sh --zram-size 2048        # create zram sized at 2048 MiB
 ./stat.sh                      # one-screen health report (read-only, no root)
 ./stat.sh --access             # Moscow HTTPS panel URL, credentials and VPN URI over SSH
 ```

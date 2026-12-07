@@ -26,6 +26,7 @@
 #   sudo ./tune.sh --restart-xray  # after patching sniffing, restart x-ui/xray
 #   sudo ./tune.sh --nginx-only    # only nginx, no DNS/VPN/system tuning
 #   sudo ./tune.sh --nginx-only --restart-nginx  # also apply master limits now
+#   sudo ./tune.sh --zram-size 1.5x  # zram size = 1.5x physical RAM (or 1x, 2x, MiB)
 # =============================================================================
 
 set -euo pipefail
@@ -36,8 +37,8 @@ set -euo pipefail
 SWAPPINESS=60                     # moscow: allow reclaim before RAM is exhausted
 PAGE_CLUSTER=0                    # swap one page at a time (best for zram)
 WATERMARK_SCALE_FACTOR=150        # moscow: earlier background reclaim (1.5%)
-ZRAM_SIZE_MB=1536                 # moscow: logical zram capacity in MiB
-                                  # only created when zram0 is absent
+ZRAM_SIZE_MB=1536                 # non-interactive default; interactive runs ask
+                                  # only used when zram0 is absent
 
 CONNTRACK_MAX=131072              # conntrack table slots
 CONNTRACK_HASHSIZE=32768          # = MAX / 4 (avg hash chain length)
@@ -108,15 +109,32 @@ DRY_RUN=0
 RESTART_XRAY=0
 NGINX_ONLY=0
 RESTART_NGINX=0
-for a in "$@"; do
-    case "$a" in
-        --dry-run)       DRY_RUN=1 ;;
-        --restart-xray)  RESTART_XRAY=1 ;;
-        --nginx-only)    NGINX_ONLY=1 ;;
-        --restart-nginx) RESTART_NGINX=1 ;;
-        *) echo "Unknown flag: $a"; exit 2 ;;
+ZRAM_SIZE_REQUESTED=0
+ZRAM_SIZE_VALUE=""
+while (($#)); do
+    case "$1" in
+        --dry-run)       DRY_RUN=1; shift ;;
+        --restart-xray)  RESTART_XRAY=1; shift ;;
+        --nginx-only)    NGINX_ONLY=1; shift ;;
+        --restart-nginx) RESTART_NGINX=1; shift ;;
+        --zram-size)
+            (($# >= 2)) || { echo "--zram-size requires 1x, 1.5x, 2x, or a size in MiB" >&2; exit 2; }
+            ZRAM_SIZE_REQUESTED=1
+            ZRAM_SIZE_VALUE="$2"
+            shift 2
+            ;;
+        --zram-size=*)
+            ZRAM_SIZE_REQUESTED=1
+            ZRAM_SIZE_VALUE="${1#*=}"
+            shift
+            ;;
+        *) echo "Unknown flag: $1"; exit 2 ;;
     esac
 done
+if [[ "$NGINX_ONLY" -eq 1 && "$ZRAM_SIZE_REQUESTED" -eq 1 ]]; then
+    echo "--zram-size cannot be used with --nginx-only" >&2
+    exit 2
+fi
 
 c() { # run a command unless in dry-run mode
     if [[ "$DRY_RUN" -eq 1 ]]; then
@@ -130,6 +148,85 @@ c() { # run a command unless in dry-run mode
 info() { echo -e "\n\033[1;34m==> $*\033[0m"; }
 ok()   { echo -e "  \033[1;32mOK\033[0m $*"; }
 skip() { echo -e "  \033[1;33mSKIP\033[0m $*"; }
+
+set_zram_size_choice() {
+    local choice="$1" ram_mib="$2" size
+    case "$choice" in
+        1x) size="$ram_mib" ;;
+        1.5x) size=$((ram_mib * 3 / 2)) ;;
+        2x) size=$((ram_mib * 2)) ;;
+        *)
+            if [[ "$choice" =~ ^[0-9]+$ ]]; then
+                size=$((10#$choice))
+            else
+                return 1
+            fi
+            ;;
+    esac
+    (( size >= 64 && size <= 1048576 )) || return 1
+    ZRAM_SIZE_MB="$size"
+}
+
+choose_zram_size() {
+    local ram_mib current_bytes current_mib choice custom
+    ram_mib="$(awk '/^MemTotal:/ {printf "%d", $2 / 1024; exit}' /proc/meminfo)"
+    [[ "$ram_mib" =~ ^[0-9]+$ ]] && (( ram_mib > 0 )) || {
+        echo "ERROR: cannot determine physical RAM size" >&2
+        exit 1
+    }
+
+    if (( ZRAM_SIZE_REQUESTED )); then
+        set_zram_size_choice "$ZRAM_SIZE_VALUE" "$ram_mib" || {
+            echo "ERROR: zram size must be 1x, 1.5x, 2x, or 64–1048576 MiB" >&2
+            exit 2
+        }
+    fi
+
+    if [[ -e /sys/block/zram0 ]]; then
+        current_bytes="$(cat /sys/block/zram0/disksize 2>/dev/null || echo 0)"
+        if [[ "$current_bytes" =~ ^[0-9]+$ ]] && (( current_bytes > 0 )); then
+            current_mib=$((current_bytes / 1048576))
+            echo "zram0 already exists (${current_mib} MiB); tune.sh keeps its current size and does not resize an active device."
+        else
+            echo "zram0 already exists; tune.sh keeps the existing device and does not resize it."
+        fi
+        if (( ZRAM_SIZE_REQUESTED )); then
+            echo "The requested --zram-size applies only when tune.sh creates zram0; it will not change this active device."
+        fi
+        return
+    fi
+
+    if (( ! ZRAM_SIZE_REQUESTED )) && [[ -t 0 ]]; then
+        echo "Detected physical RAM: ${ram_mib} MiB"
+        echo "Select logical zram capacity:"
+        printf '  1) 1x RAM   = %s MiB\n' "$ram_mib"
+        printf '  2) 1.5x RAM = %s MiB (default)\n' "$((ram_mib * 3 / 2))"
+        printf '  3) 2x RAM   = %s MiB\n' "$((ram_mib * 2))"
+        echo "  4) Custom size in MiB"
+        while true; do
+            read -r -p "Choice [2]: " choice || { echo "ERROR: failed to read zram choice" >&2; exit 1; }
+            choice="${choice:-2}"
+            case "$choice" in
+                1) set_zram_size_choice 1x "$ram_mib"; break ;;
+                2) set_zram_size_choice 1.5x "$ram_mib"; break ;;
+                3) set_zram_size_choice 2x "$ram_mib"; break ;;
+                4)
+                    while true; do
+                        read -r -p "Custom zram size in MiB (64–1048576): " custom || { echo "ERROR: failed to read zram size" >&2; exit 1; }
+                        if set_zram_size_choice "$custom" "$ram_mib"; then
+                            break 2
+                        fi
+                        echo "Enter an integer from 64 to 1048576 MiB." >&2
+                    done
+                    ;;
+                *) echo "Choose 1, 2, 3, or 4." >&2 ;;
+            esac
+        done
+    elif (( ! ZRAM_SIZE_REQUESTED )); then
+        echo "Non-interactive run: using the existing default zram size ${ZRAM_SIZE_MB} MiB; pass --zram-size to choose another size." >&2
+    fi
+    echo "Selected zram capacity: ${ZRAM_SIZE_MB} MiB."
+}
 
 # -----------------------------------------------------------------------------
 # Nginx transaction is embedded to keep tune.sh usable as a standalone script.
@@ -494,6 +591,7 @@ if [[ "$NGINX_ONLY" -eq 1 ]]; then
     exit 0
 fi
 [[ -d $SYSCTL_D ]] || { echo "ERROR: $SYSCTL_D missing"; exit 1; }
+choose_zram_size
 c mkdir -p "$SYSCTL_D" "$MODPROBE_D"
 
 # -----------------------------------------------------------------------------
