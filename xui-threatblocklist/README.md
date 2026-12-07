@@ -1,6 +1,6 @@
 # Dynamic 3x-ui / Xray threat blocklist
 
-This standalone utility installs a systemd updater for 3x-ui and Xray. It fetches high-confidence malicious network feeds and replaces the tagged Xray routing rule through the local RoutingService API. The panel and Xray process are not restarted.
+This standalone utility installs a systemd updater for 3x-ui and Xray. It fetches high-confidence malicious network feeds and replaces the tagged Xray routing rule through the local RoutingService API. If RoutingService is not enabled yet, the installer configures it and restarts 3x-ui once to activate the API. Scheduled feed and rule updates do not restart the panel or Xray.
 
 ## Install
 
@@ -20,7 +20,7 @@ Check the timer and active Xray rule:
 
     sudo python3 xui-threatblocklist.py status
 
-The installer detects the running 3x-ui service, Xray binary and config, 3x-ui database, and local Xray API. It requires the API RoutingService to be enabled and reachable on a loopback address. If that prerequisite is missing, installation stops and reports the issue; it does not change the Xray API configuration or restart the panel.
+The installer detects the running 3x-ui service, Xray binary and config, and 3x-ui database. It enables RoutingService in both the runtime config and 3x-ui template. If the API inbound or route is missing, it creates one bound to loopback. It backs up the config and database, then restarts 3x-ui once if a config change is needed; this brief interruption activates the API. Existing API listeners are restricted to loopback. If Xray does not expose the API after that restart, installation stops and reports the error.
 
 ## Sources and schedule
 
@@ -45,7 +45,7 @@ This is not a complete list of every botnet. Spamhaus and Feodo publish the spec
 
 ## Динамический список угроз для 3x-ui / Xray
 
-Это отдельная утилита: она находит работающие 3x-ui и Xray, проверяет доступность локального RoutingService, а затем устанавливает systemd-службу и таймер. Правило маршрутизации обновляется в работающем Xray через API; панель и Xray не перезапускаются.
+Это отдельная утилита: она находит работающие 3x-ui и Xray, сама включает RoutingService и устанавливает systemd-службу с таймером. Если API нужно добавить или активировать, установщик сохраняет изменения и один раз перезапускает 3x-ui; клиенты кратковременно переподключатся. Последующие обновления фидов и правил идут через Xray API без перезапуска панели или Xray.
 
 Установка на VPS от root:
 
@@ -65,4 +65,4 @@ This is not a complete list of every botnet. Spamhaus and Feodo publish the spec
 
 Обновляются Spamhaus DROP IPv4/IPv6 не чаще раза в сутки и рекомендованный список Feodo Tracker каждые 15 минут. Таймер стартует через три минуты после загрузки VPS, затем срабатывает каждые 15 минут.
 
-Для live-обновления в Xray уже должны быть настроены локальный inbound API и RoutingService. Если их нет, установщик остановится и сообщит об этом; он не меняет конфигурацию API и не перезапускает 3x-ui автоматически.
+Установщик включает RoutingService в runtime-конфигурации и шаблоне 3x-ui. При необходимости он добавляет API inbound и маршрут, привязанные только к loopback, делает резервные копии конфигурации и базы, затем один раз перезапускает 3x-ui для применения. Для последующих обновлений перезапуски не нужны.
