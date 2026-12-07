@@ -286,6 +286,14 @@ sudo ./tune.sh --nginx-only --restart-nginx  # apply master limits now
 ./stat.sh --access             # Moscow HTTPS panel URL, credentials and VPN URI over SSH
 ```
 
+## Dynamic 3x-ui threat blocklist / Динамический блок-лист угроз
+
+Optional standalone utility for 3x-ui/Xray. It detects the panel, Xray config, database and local RoutingService, then installs a 15-minute feed updater. Rules are applied live through Xray API without restarting the panel or Xray. See [xui-threatblocklist/README.md](xui-threatblocklist/README.md) for requirements, feeds and IP exclusions.
+
+    cd xui-threatblocklist
+    sudo python3 xui-threatblocklist.py detect
+    sudo python3 xui-threatblocklist.py install
+
 ## Verifying the result
 
 `./stat.sh` renders everything that matters on one screen: RAM, swap/zram with compression, zram traffic, conntrack (fill level + `table full` drops), PSI, top processes, kernel/systemd FD limits and real Nginx master/worker limits with open FD counts. Some `/proc` data may be unavailable without root; run `sudo ./stat.sh` for the complete report. For reference, the same checks by hand:
